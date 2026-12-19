@@ -478,6 +478,7 @@ const struct m_sub_options cuda_conf = {
     .opts = (const struct m_option[]){
         {"decode-device", OPT_CHOICE(cuda_device, {"auto", -1}),
             M_RANGE(0, INT_MAX)},
+        {"vulkan-copy-stream", OPT_BOOL(vulkan_copy_stream)},
         {0}
     },
     .size = sizeof(struct cuda_opts),

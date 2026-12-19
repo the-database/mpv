@@ -227,6 +227,18 @@ static int mapper_init(struct ra_hwdec_mapper *mapper)
         return ret;
 
     if (!p_owner->do_full_sync) {
+        // Vulkan copies wait on the display textures. Keep these waits off
+        // the default stream shared by NVDEC and the filter's input events.
+        if (p_owner->use_copy_stream) {
+            ret = CHECK_CU(cu->cuStreamCreate(&p->copy_stream,
+                                              CU_STREAM_NON_BLOCKING));
+            if (ret < 0)
+                goto error;
+            ret = CHECK_CU(cu->cuEventCreate(&p->producer_done,
+                                             CU_EVENT_DISABLE_TIMING));
+            if (ret < 0)
+                goto error;
+        }
         ret = CHECK_CU(cu->cuEventCreate(&p->copy_done,
                         CU_EVENT_BLOCKING_SYNC | CU_EVENT_DISABLE_TIMING));
         if (ret < 0)
@@ -259,6 +271,10 @@ static void mapper_uninit(struct ra_hwdec_mapper *mapper)
     CHECK_CU(cu->cuCtxPushCurrent(p->display_ctx));
     if (p->copy_done)
         CHECK_CU(cu->cuEventDestroy(p->copy_done));
+    if (p->producer_done)
+        CHECK_CU(cu->cuEventDestroy(p->producer_done));
+    if (p->copy_stream)
+        CHECK_CU(cu->cuStreamDestroy(p->copy_stream));
     for (int n = 0; n < 4; n++) {
         p_owner->ext_uninit(mapper, n);
         ra_tex_free(mapper->ra, &mapper->tex[n]);
@@ -297,6 +313,18 @@ static int mapper_map(struct ra_hwdec_mapper *mapper)
     if (ret < 0)
         return ret;
 
+    // NVDEC writes on the default stream. The AnimeJaNai filter waits
+    // for its own inference ticket before passing a frame to the VO.
+    // Hold the source through copy_done on the stream reading it.
+    if (p->producer_done) {
+        ret = CHECK_CU(cu->cuEventRecord(p->producer_done, 0));
+        if (ret < 0)
+            goto error;
+        ret = CHECK_CU(cu->cuStreamWaitEvent(p->copy_stream,
+                                             p->producer_done, 0));
+        if (ret < 0)
+            goto error;
+    }
     for (int n = 0; n < p->layout.num_planes; n++) {
         if (p_owner->ext_wait) {
             if (!p_owner->ext_wait(mapper, n)) {
@@ -317,7 +345,7 @@ static int mapper_map(struct ra_hwdec_mapper *mapper)
             .Height        = mp_image_plane_h(&p->layout, n),
         };
 
-        ret = CHECK_CU(cu->cuMemcpy2DAsync(&cpy, 0));
+        ret = CHECK_CU(cu->cuMemcpy2DAsync(&cpy, p->copy_stream));
         if (ret < 0)
             goto error;
 
@@ -339,11 +367,11 @@ static int mapper_map(struct ra_hwdec_mapper *mapper)
         // semaphore orders GPU access to the destination, but does not keep
         // the source mp_image alive. Record even after a partial map failure
         // so the unmap callback can safely release any queued copy's source.
-        int event_ret = CHECK_CU(cu->cuEventRecord(p->copy_done, 0));
+        int event_ret = CHECK_CU(cu->cuEventRecord(p->copy_done, p->copy_stream));
         if (event_ret < 0) {
             // Without a completion event we must finish the submitted work
             // before the failed map releases its source.
-            CHECK_CU(cu->cuStreamSynchronize(0));
+            CHECK_CU(cu->cuStreamSynchronize(p->copy_stream));
             ret = event_ret;
         } else {
             p->copy_pending = true;

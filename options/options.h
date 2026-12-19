@@ -455,6 +455,7 @@ typedef struct MPOpts {
 
 struct cuda_opts {
     int cuda_device;
+    bool vulkan_copy_stream;
 };
 
 struct filter_opts {

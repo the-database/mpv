@@ -38,6 +38,7 @@ struct cuda_hw_priv {
 
     // Do we need to do a full CPU sync after copying
     bool do_full_sync;
+    bool use_copy_stream;
 
     bool (*ext_init)(struct ra_hwdec_mapper *mapper,
                      const struct ra_format *format, int n);
@@ -54,6 +55,8 @@ struct cuda_mapper_priv {
 
     CUcontext display_ctx;
     CUevent copy_done;
+    CUevent producer_done;
+    CUstream copy_stream;
     bool copy_pending;
 
     void *ext[4];

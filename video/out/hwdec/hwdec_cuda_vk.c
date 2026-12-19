@@ -19,6 +19,8 @@
 
 #include "config.h"
 #include "hwdec_cuda.h"
+#include "options/m_config.h"
+#include "options/options.h"
 #include "video/out/placebo/ra_pl.h"
 
 #include <libavutil/hwcontext.h>
@@ -243,7 +245,7 @@ static bool cuda_ext_vk_wait(const struct ra_hwdec_mapper *mapper, int n)
         }
     };
     ret = CHECK_CU(cu->cuWaitExternalSemaphoresAsync(&evk->cuda_sem,
-                                                     &wp, 1, 0));
+                                                     &wp, 1, p->copy_stream));
     return ret == 0;
 }
 
@@ -264,7 +266,7 @@ static bool cuda_ext_vk_signal(const struct ra_hwdec_mapper *mapper, int n)
         }
     };
     ret = CHECK_CU(cu->cuSignalExternalSemaphoresAsync(&evk->cuda_sem,
-                                                       &sp, 1, 0));
+                                                       &sp, 1, p->copy_stream));
     if (ret != 0)
         return false;
 
@@ -344,6 +346,10 @@ static bool cuda_vk_init(const struct ra_hwdec *hw) {
         return false;
 
     p->decode_ctx = p->display_ctx;
+
+    struct cuda_opts *opts = mp_get_config_group(NULL, hw->global, &cuda_conf);
+    p->use_copy_stream = opts->vulkan_copy_stream;
+    talloc_free(opts);
 
     p->ext_init = cuda_ext_vk_init;
     p->ext_uninit = cuda_ext_vk_uninit;

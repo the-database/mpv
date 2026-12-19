@@ -1710,6 +1710,12 @@ Video
     For the Vulkan GPU backend, decoding must always happen on the display
     device, and this option has no effect.
 
+``--cuda-vulkan-copy-stream=<yes|no>``
+    Use a separate CUDA stream to copy hardware frames to Vulkan textures
+    (default: no). This can keep waits for display textures from delaying
+    decoding or video filters. The effect depends on the GPU and Vulkan
+    queue count. This option is read when CUDA interop is initialized.
+
 ``--vaapi-device=<device file|adapter name>``
     Choose the DRM device for ``vaapi-copy``. This should be the path to a
     DRM device file. (Default: ``/dev/dri/renderD128``)

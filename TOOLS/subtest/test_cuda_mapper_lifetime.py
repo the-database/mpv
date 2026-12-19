@@ -40,18 +40,36 @@ enum { CU_MEMORYTYPE_DEVICE, CU_MEMORYTYPE_ARRAY };
 
 static int refs, waits, stream_waits;
 static bool copy_queued, copy_finished, event_recorded;
-static bool fail_signal, fail_record;
+enum failure { SUCCESS, FAIL_SIGNAL, FAIL_RECORD, FAIL_SECOND_COPY };
+static enum failure fault;
+static void *copy_stream;
+static bool producer_recorded, producer_waited;
+static char producer, transfer;
 static int push(CUcontext context) { return 0; }
 static int pop(CUcontext *context) { return 0; }
 static int copy_async(const CUDA_MEMCPY2D *copy, void *stream) {
     assert(refs > 0);
+    assert(stream == copy_stream && (!stream || producer_waited));
+    if (copy_queued && fault == FAIL_SECOND_COPY) return -1;
     copy_queued = true;
     return 0;
 }
 static int record(CUevent event, void *stream) {
+    if (event == &producer) {
+        assert(!stream && !copy_queued);
+        producer_recorded = true;
+        return 0;
+    }
+    assert(stream == copy_stream);
     assert(copy_queued);
-    if (fail_record) return -1;
+    if (fault == FAIL_RECORD) return -1;
     event_recorded = true;
+    return 0;
+}
+static int wait_event(void *stream, CUevent event, unsigned flags) {
+    assert(stream == &transfer && event == &producer && !flags);
+    assert(producer_recorded && !copy_queued);
+    producer_waited = true;
     return 0;
 }
 static int event_sync(CUevent event) {
@@ -61,7 +79,7 @@ static int event_sync(CUevent event) {
     return 0;
 }
 static int stream_sync(void *stream) {
-    assert(refs > 0);
+    assert(refs > 0 && stream == copy_stream);
     stream_waits++;
     copy_finished = true;
     return 0;
@@ -73,6 +91,7 @@ typedef struct {
     int (*cuEventRecord)(CUevent, void *);
     int (*cuEventSynchronize)(CUevent);
     int (*cuStreamSynchronize)(void *);
+    int (*cuStreamWaitEvent)(void *, CUevent, unsigned);
 } CudaFunctions;
 struct mp_image { int num_planes; void *planes[4]; unsigned stride[4]; };
 struct ra_hwdec_mapper;
@@ -87,6 +106,8 @@ struct cuda_mapper_priv {
     CUarray cu_array[4];
     CUcontext display_ctx;
     CUevent copy_done;
+    CUevent producer_done;
+    void *copy_stream;
     bool copy_pending;
 };
 struct format { unsigned pixel_size; };
@@ -109,31 +130,34 @@ static void mp_image_unrefp(struct mp_image **image) {
     *image = NULL;
 }
 static bool signal_copy(const struct ra_hwdec_mapper *mapper, int n) {
-    return !fail_signal;
+    return fault != FAIL_SIGNAL;
 }
 #define CHECK_CU(call) (call)
 """
 
 TEST = r"""
-static void run_case(bool vulkan, bool signal_error, bool event_error) {
+static void run_case(bool vulkan, enum failure error) {
     refs = 2; // mapper's reference and the libplacebo frame queue's reference
     waits = stream_waits = 0;
     copy_queued = copy_finished = event_recorded = false;
-    fail_signal = signal_error;
-    fail_record = event_error;
-    CudaFunctions cu = {push, pop, copy_async, record, event_sync, stream_sync};
+    producer_recorded = producer_waited = false;
+    fault = error;
+    CudaFunctions cu = {push, pop, copy_async, record, event_sync, stream_sync,
+                        wait_event};
     struct cuda_hw_priv hw = {.cu = &cu, .do_full_sync = !vulkan,
                               .ext_signal = vulkan ? signal_copy : NULL};
     struct owner owner = {&hw};
-    struct cuda_mapper_priv priv = {.layout.num_planes = 1,
+    struct cuda_mapper_priv priv = {.layout.num_planes = 2,
+                                    .copy_stream = copy_stream,
+                                    .producer_done = copy_stream ? &producer : NULL,
                                     .copy_done = vulkan ? (CUevent)1 : NULL};
     struct mp_image image = {0};
     struct format format = {1};
     struct texture tex = {.params.format = &format};
-    struct ra_hwdec_mapper mapper = {&priv, &owner, &image, {&tex}};
+    struct ra_hwdec_mapper mapper = {&priv, &owner, &image, {&tex, &tex}};
 
     int ret = mapper_map(&mapper);
-    assert((ret < 0) == (signal_error || event_error));
+    assert((ret < 0) == (fault != SUCCESS));
     if (vulkan) assert(mapper.src && refs == 2);
 
     // Simulate a seek discarding the queued frame while the copy is deferred.
@@ -142,17 +166,23 @@ static void run_case(bool vulkan, bool signal_error, bool event_error) {
     // ra_hwdec_mapper_unmap performs this after the driver's unmap callback.
     mp_image_unrefp(&mapper.src);
     assert(refs == 0 && copy_finished);
-    assert(waits == (vulkan && !event_error));
-    assert(stream_waits == (!vulkan || event_error));
+    assert(waits == (vulkan && fault != FAIL_RECORD));
+    assert(stream_waits == (!vulkan || fault == FAIL_RECORD));
     mapper_unmap(&mapper); // repeated cleanup must not wait again
-    assert(waits == (vulkan && !event_error));
+    assert(waits == (vulkan && fault != FAIL_RECORD));
+}
+static void test_vulkan(void *stream) {
+    copy_stream = stream;
+    run_case(true, SUCCESS);
+    run_case(true, FAIL_SIGNAL);
+    run_case(true, FAIL_RECORD); // drain the copy if recording completion fails
+    run_case(true, FAIL_SECOND_COPY); // first plane still needs the source
 }
 int main(void) {
-    run_case(true, false, false);
-    run_case(true, true, false); // queued copy survives a partial map failure
-    run_case(true, false, true); // failed event record still drains the copy
-    run_case(false, false, false); // existing OpenGL full-sync path
-    puts("CUDA mapper lifetime: 4 cases passed");
+    run_case(false, SUCCESS); // existing OpenGL full-sync path
+    test_vulkan(NULL);
+    test_vulkan(&transfer);
+    puts("CUDA mapper lifetime: 9 cases passed");
 }
 """
 
