@@ -2801,6 +2801,13 @@ static void vf_animejanai_process(struct mp_filter *vf)
         bool failed = false;
         if (p->rife_prev && p->rife_prev->pts != MP_NOPTS_VALUE &&
             src->pts != MP_NOPTS_VALUE && src->pts > p->rife_prev->pts) {
+            // Interpolation reads the decoder surface before submit_frame
+            // orders the source upscale. A pre-resize already waited for it.
+            if (!p->has_pre_resize && !order_after_decode(vf)) {
+                mp_image_unrefp(&cur_src);
+                mp_filter_internal_mark_failed(vf);
+                return;
+            }
             p->scene_decision = scene_pair(vf, p->rife_prev, cur_src);
             while (p->rife_acc <= p->rife_num && n < 8) {
                 struct mp_image *frame;
