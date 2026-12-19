@@ -303,7 +303,7 @@ $projects = @(
     @{
         Path = "$subprojects/vulkan-loader.wrap"
         URL = "https://github.com/KhronosGroup/Vulkan-Loader"
-        Revision = "main"
+        Revision = "v1.4.369"
         Method = "cmake"
     },
     @{
